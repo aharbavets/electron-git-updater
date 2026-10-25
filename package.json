@@ -6,8 +6,12 @@
     "url": "git+https://github.com/aharbavets/electron-git-updater.git"
   },
   "description": "Drop-in git-pull auto-updater for source-run Electron apps: detects when the running build is behind the source, then rebuilds and relaunches it in a visible Terminal. No UI — your app draws its own.",
+  "homepage": "https://shureapps.com",
   "license": "MIT",
-  "author": "Alexander Harbavets",
+  "author": {
+    "name": "Alexander Harbavets",
+    "url": "https://harbavets.dev"
+  },
   "bin": {
     "electron-git-updater": "./cli.js"
   },

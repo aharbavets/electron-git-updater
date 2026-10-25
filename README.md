@@ -211,3 +211,12 @@ Use Squirrel or `electron-updater` for those.
 `electron-git-updater/renderer` exports `mountUpdateBanner()`, a framework-agnostic drop-in banner, kept for convenience. Most apps should ignore it and render their own UI from the status object.
 
 ⚠️ **Whatever UI you render, key the update button on `riskConfirmable`, not on `risky` alone.** With `allowRiskyUpdates` on, a risky update is still offered — the update window prints the diff and asks for the phrase — so hiding the button there is a dead end that sends the user to a terminal to retype a command the app could have run. With it off, `apply()` comes back `blocked`, and a button that leads only to a refusal is worse than none. The built-in banner does this; a custom UI has to.
+
+## Made by
+
+Built and maintained by Aliaksandr Harbavets, a solo developer shipping small, privacy-first apps.
+
+- **[shureapps.com](https://shureapps.com)** — the apps and games this package was written for, on the App Store and the Mac.
+- **[harbavets.dev](https://harbavets.dev)** — the developer: client work, and how to get in touch.
+
+Issues and pull requests are welcome on [the repository](https://github.com/aharbavets/electron-git-updater).
