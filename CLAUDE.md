@@ -27,5 +27,5 @@ Nothing here is secret by nature; the risk is incidental disclosure of what else
 
 **The programmer makes all git commits — do not commit on your own.** Do not run
 `git commit` / `git commit --amend` or `git push`. When the work reaches a
-sensible commit point, you may invoke the `/commit` skill to generate a commit
+sensible commit point, you may invoke the `/commit-message` skill to generate a commit
 message; leave the actual commit (and push) to the programmer.
