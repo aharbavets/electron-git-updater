@@ -76,6 +76,16 @@ export interface InitOptions {
     buildCommit?: string | null
     /** Explicit source checkout path; auto-detected by default. */
     repoPath?: string | null
+    /**
+     * The app's folder inside the checkout, absolute or relative to its root.
+     * Default: the root itself.
+     *
+     * Set it when the repository holds the app in a subfolder beside other
+     * material. Git then runs at the root, while the manifest, the install and
+     * the build run in this folder, and only commits touching it count as
+     * making the build stale.
+     */
+    appDir?: string | null
     /** Re-check interval in ms. Default 15 min; 0 disables. */
     intervalMs?: number
     /** Run a check shortly after launch. Default true. */
@@ -97,11 +107,18 @@ export interface InitOptions {
 export interface Updater {
     check(): Promise<UpdateStatus>
     repoPath: string
+    /** Absolute path of the app's folder; equal to repoPath unless appDir was set. */
+    appDir: string
     stop(): void
 }
 
 export declare function initGitUpdater(options?: InitOptions): Updater
-export declare function checkForUpdates(repoPath: string, buildCommit?: string): Promise<UpdateStatus>
+export declare function checkForUpdates(
+    repoPath: string,
+    buildCommit?: string,
+    /** The app's folder, absolute or relative to repoPath; see InitOptions.appDir. */
+    appDir?: string | null
+): Promise<UpdateStatus>
 /**
  * Whether the installed copy of this library is behind its newest released tag.
  *
@@ -112,10 +129,21 @@ export declare function checkForUpdates(repoPath: string, buildCommit?: string):
  */
 export declare function checkUpdaterVersion(repoPath: string): Promise<UpdaterVersion>
 
-export declare function inspectIncomingRisk(repoPath: string): Promise<{ risky: boolean; reasons: string[] }>
+export declare function inspectIncomingRisk(
+    repoPath: string,
+    /** The app's folder relative to repoPath, '' for the root. */
+    appRelative?: string
+): Promise<{ risky: boolean; reasons: string[] }>
 export declare function resolveRepoPath(explicit?: string | null): string
+/** The app's folder as an absolute path and as a root-relative pathspec ('' for the root). */
+export declare function resolveAppDir(
+    repoPath: string,
+    appDir?: string | null
+): { absolute: string; relative: string }
 export declare function buildUpdateScript(options: {
     repoPath: string
+    /** The app's folder, absolute or relative to repoPath; see InitOptions.appDir. */
+    appDir?: string | null
     parentPid: number | string
     appName: string
     /**

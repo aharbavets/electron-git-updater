@@ -36,15 +36,18 @@ The IPC surface is three channels, exported as constants so you can watch them i
 For the standard Forge layout that is enough: a packaged app sits at `out/<platform>/<App>.app/Contents/Resources/app.asar`, so walking up from it reaches the project root.
 It is a heuristic, and `repoPath` overrides it.
 
+The app does not have to sit at that root.
+With `appDir` set, git commands still run at the root, while the manifest, the risk check, the install and the build use the app's folder; the generated script fetches and merges at the root, then changes into the folder for everything after.
+
 ## The check
 
-`checkForUpdates(repoPath, buildCommit)` runs on a timer (15 minutes by default), about four seconds after launch, and on demand from the renderer.
+`checkForUpdates(repoPath, buildCommit, appDir)` runs on a timer (15 minutes by default), about four seconds after launch, and on demand from the renderer.
 
 1. **`git fetch --quiet`** — updates the remote-tracking refs without touching the working tree.
 2. **Branch and upstream** — `rev-parse --abbrev-ref HEAD`, mapping the literal `"HEAD"` (a detached checkout) to `""`, and `@{upstream}` for what it tracks.
 3. **The newest available commit** — the upstream tip, or local `HEAD` when the branch tracks nothing.
 4. **The commit actually running** — `buildCommit` if it was passed _and_ still exists in the repo, otherwise `HEAD`.
-5. **The distance** — `rev-list --count <built>..<latest>`.
+5. **The distance** — `rev-list --count <built>..<latest>`, limited to `-- <appDir>` when the app sits in a subfolder, so commits elsewhere in the repository do not count.
 6. **The most recently updated remote branch** — see below.
 7. **The risk inspection** — only when there is something to update to.
 

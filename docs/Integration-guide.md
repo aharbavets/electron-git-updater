@@ -148,6 +148,7 @@ initGitUpdater({
   window: null, // BrowserWindow to push status events to
   buildCommit: null, // from ./webpack; null falls back to HEAD
   repoPath: null, // null = walk up from the app bundle to the .git root
+  appDir: null, // the app's folder inside the checkout; null = the root
   intervalMs: 15 * 60 * 1000, // re-check interval; 0 disables the timer
   checkOnStart: true, // one check ~4 s after launch
   onError: (message, error) => console.error("[git-updater]", message, error),
@@ -158,11 +159,16 @@ initGitUpdater({
 For the normal `out/<platform>/<App>.app` layout that lands on the project root.
 Set it explicitly if your build output lives outside the repo, or if the app is symlinked somewhere unusual.
 
+`appDir` is for a repository that keeps the app in a subfolder beside other material, such as `appDir: "my-app"` with documents in sibling folders.
+Git still runs at the repository root, but the manifest, the risk check, the install and the build all use that folder, and `out/` is looked for inside it.
+Only commits touching the folder count towards `behind`, so an edit elsewhere in the repository does not report the build as stale.
+`repoPath` is still found by walking up to the `.git`, so a packaged app in `my-app/out/` needs nothing else.
+
 `onError` is worth wiring to whatever logging you already have.
 It is called for a failed check (offline, no upstream, not a checkout), for a failed launch of the update, and — importantly — when an update is **blocked** by the supply-chain gate.
 Without it those go to `console.error` in the main process, which nobody reads.
 
-The return value gives you `check()` for a manual refresh, the resolved `repoPath`, and `stop()` to tear the whole thing down.
+The return value gives you `check()` for a manual refresh, the resolved `repoPath` and `appDir`, and `stop()` to tear the whole thing down.
 
 ### Step 3 — the preload script
 
@@ -357,6 +363,15 @@ The package ships a script that builds a throwaway repo whose upstream carries a
 
 It exits non-zero if the gate fails to fire, so it works in CI.
 Nothing it does touches your own repo.
+
+**6. An app in a subfolder is updated in place.** Only needed when you set `appDir`.
+A second script builds a throwaway repo with the app in a subfolder beside other files, and checks that a commit outside the folder does not count, that one inside does, that the risk check reads the folder's own `package.json`, and that the generated script merges at the root and builds inside the folder:
+
+```bash
+./node_modules/electron-git-updater/scripts/verify-app-dir.sh
+```
+
+It prints `ALL PASSED`, or the first check that failed, and exits non-zero on a failure.
 
 Two things about calling `inspectIncomingRisk()` yourself, both of which will otherwise waste an afternoon:
 

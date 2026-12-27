@@ -163,6 +163,7 @@ initGitUpdater({
   window, // where to push status events
   buildCommit, // from ./webpack — see above
   repoPath, // default: walk up from the app bundle to the .git root
+  appDir, // the app's folder inside the checkout; default: the root
   intervalMs: 15 * 60_000, // re-check interval; 0 disables
   checkOnStart: true,
   allowRiskyUpdates: false, // let risky changes be confirmed by typing a phrase

@@ -95,6 +95,23 @@ function resolveRepoPath(explicit) {
   return process.cwd();
 }
 
+/**
+ * Where the app lives inside the checkout, as an absolute path and as a
+ * pathspec relative to the repository root ('' for the root itself).
+ *
+ * An app need not sit at the root: a repository can hold the app in one folder
+ * and unrelated material beside it. Git commands then run at the root, while
+ * the manifest, the install and the build belong to the app's folder — and only
+ * commits touching that folder count as making the build stale, or every edit
+ * elsewhere in the repository would light up the update button.
+ */
+function resolveAppDir(repoPath, appDir) {
+  const absolute = appDir ? path.resolve(repoPath, appDir) : repoPath;
+  // Git takes forward slashes in a pathspec on every platform.
+  const relative = path.relative(repoPath, absolute).split(path.sep).join('/');
+  return { absolute, relative };
+}
+
 // npm lifecycle scripts that execute arbitrary code on install — the exact
 // vector a supply-chain worm uses to run a payload.
 const LIFECYCLE_HOOKS = [
@@ -107,9 +124,11 @@ const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', '
 // tarball, local path) — bypasses registry review, another classic vector.
 const NON_REGISTRY = /(:\/\/)|^git[+:]|^github:|^file:|^https?:|\.(tar|gz|tgz)$/i;
 
-async function readPackageJsonAtRef(repoPath, ref) {
+async function readPackageJsonAtRef(repoPath, ref, appRelative = '') {
+  // `ref:path` is resolved from the repository root, whatever the cwd.
+  const manifest = appRelative ? `${appRelative}/package.json` : 'package.json';
   try {
-    return JSON.parse(await git(['show', `${ref}:package.json`], repoPath));
+    return JSON.parse(await git(['show', `${ref}:${manifest}`], repoPath));
   } catch (_) {
     return null;
   }
@@ -119,9 +138,9 @@ async function readPackageJsonAtRef(repoPath, ref) {
 // could introduce malicious code on the next `npm install`: added/changed
 // lifecycle scripts, brand-new dependencies, or deps switched to a non-registry
 // source. Returns { risky, reasons }.
-async function inspectIncomingRisk(repoPath) {
-  const before = await readPackageJsonAtRef(repoPath, 'HEAD');
-  const after = await readPackageJsonAtRef(repoPath, '@{upstream}');
+async function inspectIncomingRisk(repoPath, appRelative = '') {
+  const before = await readPackageJsonAtRef(repoPath, 'HEAD', appRelative);
+  const after = await readPackageJsonAtRef(repoPath, '@{upstream}', appRelative);
   if (!before || !after) return { risky: false, reasons: [] };
 
   const reasons = [];
@@ -441,7 +460,8 @@ async function checkUpdaterVersion(repoPath) {
  *   moves while the running app stays on the old code, and it would report
  *   itself current while running stale.
  */
-async function checkForUpdates(repoPath, buildCommit) {
+async function checkForUpdates(repoPath, buildCommit, appDir = null) {
+  const appFolder = resolveAppDir(repoPath, appDir);
   // A failed fetch must not abort the check. The remote-tracking refs from the
   // last successful fetch can already show the build is behind, and on a GUI app
   // whose environment carries no git credentials (e.g. no ssh-agent on Windows)
@@ -469,7 +489,11 @@ async function checkForUpdates(repoPath, buildCommit) {
   const latest = await latestAvailableCommit(repoPath);
   const builtFrom =
     buildCommit && (await commitExists(repoPath, buildCommit)) ? buildCommit : 'HEAD';
-  const behind = parseInt(await git(['rev-list', '--count', `${builtFrom}..${latest}`], repoPath), 10) || 0;
+  // Only commits that touch the app count: with the app in a subfolder, a
+  // commit elsewhere in the repository changes nothing the build is made from.
+  const pathspec = appFolder.relative ? ['--', appFolder.relative] : [];
+  const behind =
+    parseInt(await git(['rev-list', '--count', `${builtFrom}..${latest}`, ...pathspec], repoPath), 10) || 0;
 
   const mostRecentBranch = await mostRecentlyUpdatedBranch(repoPath);
   // Unknown (no remotes) counts as fine — only flag a branch we can actually
@@ -497,12 +521,12 @@ async function checkForUpdates(repoPath, buildCommit) {
     status.remoteIsSsh = /^(git@|ssh:\/\/)/i.test(await remoteUrlFor(repoPath, upstream));
   }
 
-  if (behind > 0) Object.assign(status, await inspectIncomingRisk(repoPath));
+  if (behind > 0) Object.assign(status, await inspectIncomingRisk(repoPath, appFolder.relative));
 
   // Only when the fetch worked: a failed fetch means the network or the
   // credentials are the problem, and a second remote call would just fail
   // again and slow the check down for nothing.
-  if (!fetchFailed) status.updater = await checkUpdaterVersion(repoPath);
+  if (!fetchFailed) status.updater = await checkUpdaterVersion(appFolder.absolute);
 
   return status;
 }
@@ -519,7 +543,7 @@ const SCRIPT_PARTS = {
     appRunning: `kill -0 "$PARENT_PID" 2>/dev/null`,
     appBundle: `ls -dt out/*/*.app 2>/dev/null | head -n1 || true`,
     reopen: `open "$1"`,
-    reopenHint: `echo "open '$REPO/$1'"`,
+    reopenHint: `echo "open '$APP_DIR/$1'"`,
   },
   win32: {
     // MSYS bash cannot see native Windows processes with `kill -0`: its PIDs
@@ -533,7 +557,7 @@ const SCRIPT_PARTS = {
     // `start` detaches the app from this console, so closing the window later
     // does not take the app with it. MSYS_NO_PATHCONV keeps /c as a flag.
     reopen: `MSYS_NO_PATHCONV=1 cmd.exe /c start "" "$(cygpath -w "$1")"`,
-    reopenHint: `echo "start \\"\\" '$REPO/$1'"`,
+    reopenHint: `echo "start \\"\\" '$APP_DIR/$1'"`,
   },
   linux: {
     appRunning: `kill -0 "$PARENT_PID" 2>/dev/null`,
@@ -542,7 +566,7 @@ const SCRIPT_PARTS = {
     // Subshell rather than a bare `&`, so the function body still ends in a
     // command the enclosing `{ …; }` can terminate.
     reopen: `( nohup "$1" >/dev/null 2>&1 & )`,
-    reopenHint: `echo "'$REPO/$1'"`,
+    reopenHint: `echo "'$APP_DIR/$1'"`,
   },
 };
 
@@ -561,6 +585,7 @@ const scriptPartsFor = (platform) => SCRIPT_PARTS[platform] || SCRIPT_PARTS.linu
 // Terminal` cannot forward arguments to the script.
 function buildUpdateScript({
   repoPath,
+  appDir = null,
   parentPid,
   appName,
   updater,
@@ -569,12 +594,15 @@ function buildUpdateScript({
   packageManager = null,
   platform = process.platform,
 }) {
-  const pm = packageManager || detectPackageManager(repoPath);
+  const appFolder = resolveAppDir(repoPath, appDir);
+  const pm = packageManager || detectPackageManager(appFolder.absolute);
   const parts = scriptPartsFor(platform);
   // Git Bash accepts C:/dir but not every backslash form, and backslashes
   // inside the single quotes below would survive as literals — so hand the
   // script a path it can actually cd into.
-  const repoForShell = platform === 'win32' ? String(repoPath).replace(/\\/g, '/') : repoPath;
+  const forShell = (p) => (platform === 'win32' ? String(p).replace(/\\/g, '/') : p);
+  const repoForShell = forShell(repoPath);
+  const appForShell = forShell(appFolder.absolute);
 
   return `#!/usr/bin/env bash
 # Update ${appName} — generated by electron-git-updater.
@@ -582,6 +610,9 @@ function buildUpdateScript({
 set -uo pipefail
 
 REPO=${shellQuote(repoForShell)}
+# The app's own folder: the same as REPO unless the app sits in a subfolder.
+# Git runs at REPO; the manifest, the install and the build run here.
+APP_DIR=${shellQuote(appForShell)}
 PARENT_PID=${shellQuote(String(parentPid))}
 # Empty unless the updater itself is behind its newest tag.
 UPDATER_NAME=${shellQuote(PACKAGE_NAME)}
@@ -605,6 +636,7 @@ UPDATER_VERIFY=${shellQuote(
 )}
 
 cd "$REPO" || { echo "Cannot enter $REPO"; read -r -p "Press Enter to close… " _; exit 1; }
+[ -d "$APP_DIR" ] || { echo "Cannot find the app folder $APP_DIR"; read -r -p "Press Enter to close… " _; exit 1; }
 
 app_running() { ${parts.appRunning}; }
 app_bundle() { ${parts.appBundle}; }
@@ -614,7 +646,7 @@ reopen_hint() { ${parts.reopenHint}; }
 # On failure the app is deliberately NOT reopened: it would pop up over this
 # window and hide the error that explains what went wrong.
 die() {
-  local bundle; bundle=$(app_bundle)
+  local bundle; bundle=$(cd "$APP_DIR" && app_bundle)
   echo
   echo "❌ Update failed: $1"
   echo
@@ -629,7 +661,7 @@ step() { echo; echo "▶ $1"; echo "──────────────�
 confirm() { local a; read -r -p "$1 [y/N] " a; case "$a" in [yY]|[yY][eE][sS]) return 0;; *) return 1;; esac; }
 
 echo "Updating ${appName}"
-echo "$REPO"
+echo "$APP_DIR"
 
 # Wait for the app to quit before touching out/ — packaging cannot overwrite a
 # build that is still running on some platforms, and on macOS the running copy
@@ -675,6 +707,10 @@ fi
 git fetch || die "git fetch"
 git merge --ff-only "$UPSTREAM" || die "git merge --ff-only $UPSTREAM"
 
+# Everything from here is about the app itself: the pathspecs below are relative
+# to this folder, and the install, the build and out/ all live in it.
+cd "$APP_DIR" || die "cannot enter $APP_DIR"
+
 # Never install dependencies that arrived with this pull without being asked.
 #
 # How exposed that is depends on the manager — npm 11 and earlier and yarn
@@ -704,7 +740,7 @@ if git diff --quiet "$BEFORE" -- package.json "$PM_LOCK" 2>/dev/null; then
     echo "    commit and the install honours the lock, so it reports success"
     echo "    and changes nothing. Afterwards, check what landed:"
     echo
-    echo "        cd '$REPO' && $PM_UPDATE $UPDATER_NAME && $PM_RUN package"
+    echo "        cd '$APP_DIR' && $PM_UPDATE $UPDATER_NAME && $PM_RUN package"
     echo "        $UPDATER_VERIFY"
     echo
   fi
@@ -720,7 +756,7 @@ else
     echo "resolved versions changed without the declared ranges changing."
     echo "Inspect it with:"
     echo
-    echo "        cd '$REPO' && git diff $BEFORE -- $PM_LOCK"
+    echo "        cd '$APP_DIR' && git diff $BEFORE -- $PM_LOCK"
   else
     git --no-pager diff "$BEFORE" -- package.json
   fi
@@ -748,7 +784,7 @@ ${pm.runsDependencyScripts
   else
     echo "    Nothing was installed and nothing was built. Finish by hand:"
     echo
-    echo "        cd '$REPO' && $PM_INSTALL && $PM_RUN package"
+    echo "        cd '$APP_DIR' && $PM_INSTALL && $PM_RUN package"
     echo
     die "incoming commits change dependencies or install scripts"
   fi
@@ -841,12 +877,13 @@ function resolveBashPath() {
  * resolving when spawn returns reported success, the app quit 600 ms later,
  * and nothing updated. The caller could not tell that from a normal update.
  */
-function spawnUpdate(repoPath, appName, updater, risk = {}) {
+function spawnUpdate(repoPath, appDir, appName, updater, risk = {}) {
   const scriptPath = path.join(os.tmpdir(), `electron-git-updater-${process.pid}.sh`);
   fs.writeFileSync(
     scriptPath,
     buildUpdateScript({
       repoPath,
+      appDir,
       parentPid: process.pid,
       appName,
       updater,
@@ -912,6 +949,8 @@ function spawnUpdate(repoPath, appName, updater, risk = {}) {
  * @param {import('electron').BrowserWindow|null} [options.window] window to push status events to
  * @param {string|null} [options.buildCommit] commit this build was made from (see ./webpack)
  * @param {string|null} [options.repoPath] explicit source checkout (auto-detected by default)
+ * @param {string|null} [options.appDir] the app's folder inside the checkout,
+ *   absolute or relative to its root (default: the root itself)
  * @param {number} [options.intervalMs] re-check interval (default 15 min; 0 disables)
  * @param {boolean} [options.checkOnStart] check shortly after launch (default true)
  * @param {(message: string, error: unknown) => void} [options.onError]
@@ -921,6 +960,7 @@ function initGitUpdater(options = {}) {
     window = null,
     buildCommit = null,
     repoPath = null,
+    appDir = null,
     intervalMs = 15 * 60 * 1000,
     checkOnStart = true,
     // Off by default: this is the supply-chain gate, and a security default is
@@ -933,6 +973,7 @@ function initGitUpdater(options = {}) {
   } = options;
 
   const repo = resolveRepoPath(repoPath);
+  const appFolder = resolveAppDir(repo, appDir);
   const appName = (() => { try { return app.getName(); } catch (_) { return 'the app'; } })();
 
   function send(status) {
@@ -941,7 +982,7 @@ function initGitUpdater(options = {}) {
 
   async function runCheck() {
     try {
-      const status = await checkForUpdates(repo, buildCommit);
+      const status = await checkForUpdates(repo, buildCommit, appFolder.absolute);
       // Whether a risky update can be carried through from the app at all.
       //
       // The check itself cannot know this — it is a policy of the host, set at
@@ -976,7 +1017,7 @@ function initGitUpdater(options = {}) {
       // the refusal moves into the script, where a person can read the diff
       // and type the phrase — which is a stronger consent than a button in the
       // app, not a weaker one, because the diff is on screen while they decide.
-      const { risky, reasons } = await inspectIncomingRisk(repo);
+      const { risky, reasons } = await inspectIncomingRisk(repo, appFolder.relative);
       if (risky && !allowRiskyUpdates) {
         onError('update blocked: risky package.json changes', new Error(reasons.join('; ')));
         return { started: false, blocked: true, reasons };
@@ -986,7 +1027,7 @@ function initGitUpdater(options = {}) {
       // silence. Quitting without a visible window was the original bug.
       // Checked here rather than reused from the last status: the update is
       // about to run, so this is the moment the answer has to be current.
-      await spawnUpdate(repo, appName, await checkUpdaterVersion(repo), {
+      await spawnUpdate(repo, appFolder.absolute, appName, await checkUpdaterVersion(appFolder.absolute), {
         allowRisky: allowRiskyUpdates,
         riskPhrase,
       });
@@ -1007,6 +1048,7 @@ function initGitUpdater(options = {}) {
   return {
     check: runCheck,
     repoPath: repo,
+    appDir: appFolder.absolute,
     stop() {
       if (timer) clearInterval(timer);
       ipcMain.removeHandler(IPC_CHECK);
@@ -1023,6 +1065,7 @@ module.exports = {
   detectPackageManager,
   inspectIncomingRisk,
   resolveRepoPath,
+  resolveAppDir,
   buildUpdateScript,
   RISK_CONFIRMATION,
   IPC_CHECK,
